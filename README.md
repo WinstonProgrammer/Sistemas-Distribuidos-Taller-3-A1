@@ -31,9 +31,9 @@ Sección A · Grupo A1 · Centro de eventos
 
 | Nombre y apellidos | Trabajo realizado |
 |---|---|
-| Diego Ferrada | bloqueo.py, servicio.py |
-| Ana Gutiérrez | gateway.py, reloj_cristian.py |
-| Manuel López | orquestador.py |
+| Diego Alejandro Ferrada Véliz | bloqueo.py, servicio.py |
+| Ana Belén Gutiérrez Moncada | gateway.py, reloj_cristian.py |
+| Manuel Ignacio López Muñoz | orquestador.py |
 
 ## Comparación teórica
 

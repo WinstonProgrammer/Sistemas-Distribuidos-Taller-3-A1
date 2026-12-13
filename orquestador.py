@@ -61,13 +61,25 @@ def registrar(evento):
     # quede en disco aunque el proceso muera de inmediato.
     # 4. Agregala a EVENTOS y llama a difundir(entrada) (todo dentro del mismo CERROJO).
     # 5. Devuelve la entrada.
-    raise NotImplementedError('TODO: completa esta funcion')
+    global SEQ
+    with CERROJO:
+        entrada = dict(evento, seq=SEQ + 1, t=time.time())
+        anotar(entrada)
+        with open(RUTA_BIT, 'a', encoding='utf-8') as archivo:
+            archivo.write(json.dumps(entrada, ensure_ascii=False) + '\n')
+            archivo.flush()
+            os.fsync(archivo.fileno())
+        SEQ = entrada['seq']
+        EVENTOS.append(entrada)
+        difundir(entrada)
+        return entrada
 
 
 def difundir(entrada):
     """Manda el evento a todas las pantallas conectadas por WebSocket."""
     # Recorre app.conexiones() y envia entrada a cada una con conexion.enviar(entrada).
-    raise NotImplementedError('TODO: completa esta funcion')
+    for conexion in app.conexiones():
+        conexion.enviar(entrada)
 
 
 def al_conectar(conexion):
@@ -76,7 +88,17 @@ def al_conectar(conexion):
     # a) Envia {'tipo': 'estado', 'seq': SEQ, 'sagas': [resumen(s) para cada saga en SAGAS]}.
     # b) Si la URL trae ?desde=N (conexion.consulta.get('desde')), envia ademas cada evento de
     # EVENTOS con seq > N, en orden: asi una pantalla que se cayo se pone al dia sin repetir nada.
-    raise NotImplementedError('TODO: completa esta funcion')
+    with CERROJO:
+        conexion.enviar({'tipo': 'estado', 'seq': SEQ,
+                         'sagas': [resumen(s) for s in SAGAS.values()]})
+        try:
+            desde = int(conexion.consulta.get('desde', SEQ))
+        except (TypeError, ValueError):
+            desde = SEQ
+        for evento in EVENTOS:
+            if evento['seq'] > desde:
+                if not conexion.enviar(evento):
+                    break
 
 
 # ------------------------------------------------------------------ la saga
@@ -86,7 +108,13 @@ def llamar_paso(s, n, accion):
     # El servicio del paso es CFG['pasos'][n]['servicio'].  El cuerpo es
     # {CAMPO_OP: s['op'], CAMPO_REC: [s['recursos'][min(n, 2)]]}.  Llama con hablar(i, accion, cuerpo).
     # ServicioNoDisponible -> 'SIN_RESPUESTA'.  Codigo 200 -> 'OK'.  Cualquier otro codigo -> 'RECHAZO'.
-    raise NotImplementedError('TODO: completa esta funcion')
+    i = CFG['pasos'][n]['servicio']
+    cuerpo = {CAMPO_OP: s['op'], CAMPO_REC: [s['recursos'][min(n, 2)]]}
+    try:
+        codigo, _ = hablar(i, accion, cuerpo)
+    except ServicioNoDisponible:
+        return 'SIN_RESPUESTA'
+    return 'OK' if codigo == 200 else 'RECHAZO'
 
 
 def correr_saga(s):
@@ -105,7 +133,70 @@ def correr_saga(s):
     # (CFG['reintentos_comp'], con espera) hasta 'OK'; luego marca 'COMPENSADO' y registra 'comp_ok'.
     # Estado final: RECHAZADA si fallo el paso 0, COMPENSADA en otro caso.
     # AL TERMINAR: s['estado'] = el estado final y registra {'tipo': 'fin', 'op': ..., 'estado': ...}.
-    raise NotImplementedError('TODO: completa esta funcion')
+    pasos = CFG['pasos']
+    op = s['op']
+    if s['fallo'] is None:
+        for n, paso in enumerate(pasos):
+            if s['pasos'][n]['estado'] == 'OK':
+                continue
+            limite = CFG['reintentos_final'] if paso.get('reintentable') else 1
+            for intento in range(limite):
+                registrar({'tipo': 'paso_intento', 'op': op, 'paso': n,
+                           'nombre': paso['nombre']})
+                resultado = llamar_paso(s, n, paso['accion'])
+                if resultado == 'OK':
+                    with CERROJO:
+                        s['pasos'][n]['estado'] = 'OK'
+                        registrar({'tipo': 'paso_ok', 'op': op, 'paso': n,
+                                   'nombre': paso['nombre']})
+                    break
+                if intento + 1 < limite:
+                    time.sleep(CFG['espera_reintento'])
+            else:
+                if paso.get('reintentable'):
+                    with CERROJO:
+                        s['estado'] = 'COMPLETADA_SIN_NOTIFICAR'
+                        s['motivo'] = resultado
+                        registrar({'tipo': 'fin', 'op': op, 'estado': s['estado']})
+                    return
+                with CERROJO:
+                    s['fallo'] = n
+                    s['incierto'] = resultado == 'SIN_RESPUESTA'
+                    s['motivo'] = resultado
+                    s['pasos'][n]['estado'] = 'FALLO'
+                    registrar({'tipo': 'paso_fallo', 'op': op, 'paso': n,
+                               'nombre': paso['nombre'], 'motivo': resultado,
+                               'incierto': s['incierto']})
+                break
+        else:
+            with CERROJO:
+                s['estado'] = 'COMPLETADA'
+                registrar({'tipo': 'fin', 'op': op, 'estado': s['estado']})
+            return
+
+    # Solo las reservas tienen compensacion; el pivote no se deshace.
+    for n in range(min(s['fallo'], 2), -1, -1):
+        estado = s['pasos'][n]['estado']
+        if estado == 'COMPENSADO':
+            continue
+        if estado != 'OK' and not (n == s['fallo'] and s['incierto']):
+            continue
+        for intento in range(CFG['reintentos_comp']):
+            if llamar_paso(s, n, pasos[n]['compensa']) == 'OK':
+                with CERROJO:
+                    s['pasos'][n]['estado'] = 'COMPENSADO'
+                    registrar({'tipo': 'comp_ok', 'op': op, 'paso': n,
+                               'nombre': pasos[n]['nombre']})
+                break
+            if intento + 1 < CFG['reintentos_comp']:
+                time.sleep(CFG['espera_reintento'])
+        else:
+            # Dejarla pendiente permite continuar la compensacion al recuperar.
+            return
+
+    with CERROJO:
+        s['estado'] = 'RECHAZADA' if s['fallo'] == 0 else 'COMPENSADA'
+        registrar({'tipo': 'fin', 'op': op, 'estado': s['estado']})
 
 
 def recuperar():
@@ -117,7 +208,45 @@ def recuperar():
     # 'recursos'), 'paso_ok' -> paso OK, 'paso_fallo' -> paso FALLO y s['fallo'], s['incierto'],
     # s['motivo'], 'comp_ok' -> paso COMPENSADO, 'fin' -> s['estado'].
     # 3. Para cada saga que siga EN_CURSO lanza threading.Thread(target=correr_saga, args=(s,)).
-    raise NotImplementedError('TODO: completa esta funcion')
+    global SEQ
+    if not os.path.exists(RUTA_BIT):
+        return
+    with open(RUTA_BIT, 'rb+') as archivo:
+        while True:
+            posicion = archivo.tell()
+            linea = archivo.readline()
+            if not linea:
+                break
+            try:
+                evento = json.loads(linea)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # Quitar la linea cortada antes de agregar eventos nuevos.
+                archivo.truncate(posicion)
+                break
+            EVENTOS.append(evento)
+            SEQ = max(SEQ, evento['seq'])
+            op = evento['op']
+            tipo = evento['tipo']
+            if tipo == 'inicio':
+                SAGAS[op] = nueva_saga(op, evento['solicitante'], evento['recursos'])
+                continue
+            s = SAGAS.get(op)
+            if s is None:
+                continue
+            if tipo == 'paso_ok':
+                s['pasos'][evento['paso']]['estado'] = 'OK'
+            elif tipo == 'paso_fallo':
+                s['fallo'] = evento['paso']
+                s['incierto'] = evento['incierto']
+                s['motivo'] = evento['motivo']
+                s['pasos'][evento['paso']]['estado'] = 'FALLO'
+            elif tipo == 'comp_ok':
+                s['pasos'][evento['paso']]['estado'] = 'COMPENSADO'
+            elif tipo == 'fin':
+                s['estado'] = evento['estado']
+    for s in SAGAS.values():
+        if s['estado'] == 'EN_CURSO':
+            threading.Thread(target=correr_saga, args=(s,), daemon=True).start()
 
 
 # ------------------------------------------------------------------ lo de abajo ya viene resuelto
