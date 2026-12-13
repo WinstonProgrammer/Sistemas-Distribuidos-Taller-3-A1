@@ -31,9 +31,9 @@ Sección A · Grupo A1 · Centro de eventos
 
 | Nombre y apellidos | Trabajo realizado |
 |---|---|
-| [Diego Ferrada] | [bloqueo.py, servicio.py] |
-| [Ana Gutiérrez] | [gateway.py, reloj_cristian.py] |
-| [Manuel López] | [orquestador.py] |
+| Diego Ferrada | bloqueo.py, servicio.py |
+| Ana Gutiérrez | gateway.py, reloj_cristian.py |
+| Manuel López | orquestador.py |
 
 ## Comparación teórica
 
