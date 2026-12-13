@@ -3,6 +3,7 @@ Claves distintas pueden ejecutarse a la vez.
 
 OJO con el interbloqueo (deadlock): si una operacion necesita varias claves y dos operaciones las piden
 en distinto orden ([a, b] y [b, a]), cada una puede quedarse esperando a la otra para siempre."""
+from contextlib import ExitStack
 import threading
 
 _candados = {}
@@ -19,7 +20,8 @@ def _candado(clave):
 def con_bloqueos(claves, funcion):
     """Toma TODAS las claves de la lista y recien ahi ejecuta funcion(). Devuelve lo que ella devuelva.
     Dos llamadas con claves en distinto orden no deben quedarse trabadas entre si."""
-    # 1. Quita claves repetidas y ordenalas (el orden fijo evita el interbloqueo).
-    # 2. Toma el candado de cada clave en ese orden (con _candado(clave)) y ejecuta funcion().
-    # 3. Suelta los candados al terminar, aunque funcion() lance un error (try/finally).
-    raise NotImplementedError('TODO: completa esta funcion')
+    # ExitStack libera en orden inverso incluso si falla la función.
+    with ExitStack() as pila:
+        for clave in sorted(set(claves)):
+            pila.enter_context(_candado(clave))
+        return funcion()
